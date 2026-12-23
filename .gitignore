@@ -9,3 +9,7 @@ build/
 
 .fvm/
 .vscode/
+.qodo/
+.flutter-plugins-dependencies
+.build/
+.swiftpm/
