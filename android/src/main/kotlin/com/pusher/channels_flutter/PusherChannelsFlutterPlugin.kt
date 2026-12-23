@@ -1,6 +1,7 @@
 package com.pusher.channels_flutter
 
 import com.google.gson.Gson
+import com.pusher.client.AuthorizationFailureException
 import com.pusher.client.ChannelAuthorizer
 import com.pusher.client.Pusher
 import com.pusher.client.PusherOptions
@@ -10,26 +11,30 @@ import com.pusher.client.connection.ConnectionState
 import com.pusher.client.connection.ConnectionStateChange
 import com.pusher.client.util.HttpChannelAuthorizer
 import io.flutter.Log
-import android.app.Activity
+import android.os.Handler
+import android.os.Looper
 import io.flutter.embedding.engine.plugins.FlutterPlugin
-import io.flutter.embedding.engine.plugins.activity.ActivityAware
-import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler
 import io.flutter.plugin.common.MethodChannel.Result
 import java.net.InetSocketAddress
 import java.net.Proxy
-import java.util.concurrent.Semaphore
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
-class PusherChannelsFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
+class PusherChannelsFlutterPlugin : FlutterPlugin, MethodCallHandler,
     ConnectionEventListener, ChannelEventListener, SubscriptionEventListener,
     PrivateChannelEventListener, PrivateEncryptedChannelEventListener, PresenceChannelEventListener,
     ChannelAuthorizer {
-    private var activity: Activity? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var methodChannel: MethodChannel
     private var pusher: Pusher? = null
-    private val TAG = "PusherChannelsFlutter"
+
+    private companion object {
+        const val TAG = "PusherChannelsFlutter"
+        const val AUTHORIZER_TIMEOUT_SECONDS = 30L
+    }
 
     override fun onAttachedToEngine(flutterPluginBinding: FlutterPlugin.FlutterPluginBinding) {
         methodChannel = MethodChannel(
@@ -38,195 +43,155 @@ class PusherChannelsFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAw
         methodChannel.setMethodCallHandler(this)
     }
 
-    override fun onAttachedToActivity(binding: ActivityPluginBinding) {
-        activity = binding.activity
-    }
-
-    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) {
-        activity = binding.activity
-    }
-
-    override fun onDetachedFromActivityForConfigChanges() {
-        activity = null
-    }
-
-    override fun onDetachedFromActivity() {
-        activity = null
-    }
-
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         methodChannel.setMethodCallHandler(null)
+        // Don't leave an authenticated socket open without anyone listening.
+        pusher?.disconnect()
+        pusher = null
     }
 
     override fun onMethodCall(call: MethodCall, result: Result) {
-        when (call.method) {
-            "init" -> this.init(call, result)
-            "connect" -> this.connect(result)
-            "disconnect" -> this.disconnect(result)
-            "subscribe" -> this.subscribe(
-                call.argument("channelName")!!, result
-            )
-
-            "unsubscribe" -> this.unsubscribe(
-                call.argument("channelName")!!, result
-            )
-
-            "trigger" -> this.trigger(
-                call.argument("channelName")!!,
-                call.argument("eventName")!!,
-                call.argument("data")!!,
-                result
-            )
-
-            "getSocketId" -> this.getSocketId(result)
-            else -> {
-                result.notImplemented()
-            }
-        }
-    }
-
-    private fun callback(method: String, args: Any) {
-        activity?.runOnUiThread {
-            methodChannel.invokeMethod(method, args)
-        }
-    }
-
-    private fun init(
-        call: MethodCall, result: Result
-    ) {
+        // Flutter only handles RuntimeExceptions, any other would crash the app.
         try {
-            if (pusher != null) {
-                pusher!!.disconnect()
+            when (call.method) {
+                "init" -> init(call, result)
+                "connect" -> connect(result)
+                "disconnect" -> disconnect(result)
+                "subscribe" -> subscribe(call.required("channelName"), result)
+                "unsubscribe" -> unsubscribe(call.required("channelName"), result)
+                "trigger" -> trigger(
+                    call.required("channelName"),
+                    call.required("eventName"),
+                    call.required("data"),
+                    result
+                )
+
+                "getSocketId" -> getSocketId(result)
+                else -> result.notImplemented()
             }
-            val options = PusherOptions()
-            if (call.argument<String>("cluster") != null) options.setCluster(call.argument("cluster"))
-            if (call.argument<String>("host") != null) options.setHost(call.argument("host"))
-            if (call.argument<Int>("wsPort") != null) options.setWsPort(call.argument("wsPort")!!)
-            if (call.argument<Int>("wssPort") != null) options.setWssPort(call.argument("wssPort")!!)
-            if (call.argument<Boolean>("useTLS") != null) options.isUseTLS =
-                call.argument("useTLS")!!
-            if (call.argument<Long>("activityTimeout") != null) options.activityTimeout =
-                call.argument("activityTimeout")!!
-            if (call.argument<Long>("pongTimeout") != null) options.pongTimeout =
-                call.argument("pongTimeout")!!
-            if (call.argument<Int>("maxReconnectionAttempts") != null) options.maxReconnectionAttempts =
-                call.argument("maxReconnectionAttempts")!!
-            if (call.argument<Int>("maxReconnectGapInSeconds") != null) options.maxReconnectGapInSeconds =
-                call.argument("maxReconnectGapInSeconds")!!
-            if (call.argument<String>("authEndpoint") != null) {
-                val authorize = HttpChannelAuthorizer(call.argument("authEndpoint"))
-                if (call.argument<Map<String, Map<String, String>>>("authParams") != null) {
-                    val authParams = call.argument<Map<String, Map<String, String>>>("authParams")!!
-                    if (authParams.containsKey("headers")) {
-                        val authHeaders = authParams["headers"]
-                        if (authHeaders != null && authHeaders!!.isNotEmpty()) authorize.setHeaders(
-                            authHeaders
-                        )
-                    }
-                }
-                options.channelAuthorizer = authorize
-            }
-            if (call.argument<String>("authorizer") != null) options.channelAuthorizer = this
-            if (call.argument<String>("proxy") != null) {
-                val (host, port) = call.argument<String>("proxy")!!.split(':')
-                options.proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port.toInt()))
-            }
-            pusher = Pusher(call.argument("apiKey"), options)
-            Log.i(TAG, "Start $pusher")
-            result.success(null)
         } catch (e: Exception) {
             result.error(TAG, e.message, null)
         }
     }
 
+    private fun MethodCall.required(name: String): String =
+        requireNotNull(argument<String>(name)) { "$name is required" }
+
+    private fun requirePusher(): Pusher =
+        checkNotNull(pusher) { "Call init() first" }
+
+    private fun callback(method: String, args: Any) {
+        mainHandler.post { methodChannel.invokeMethod(method, args) }
+    }
+
+    private fun init(call: MethodCall, result: Result) {
+        pusher?.disconnect()
+        val options = PusherOptions()
+        // The cluster also sets the host and ports, so it has to come first.
+        call.argument<String>("cluster")?.let { options.setCluster(it) }
+        call.argument<String>("host")?.let { options.setHost(it) }
+        call.argument<Int>("wsPort")?.let { options.setWsPort(it) }
+        call.argument<Int>("wssPort")?.let { options.setWssPort(it) }
+        call.argument<Boolean>("useTLS")?.let { options.isUseTLS = it }
+        // Dart ints arrive as Int or Long, depending on their size.
+        call.argument<Number>("activityTimeout")?.let { options.activityTimeout = it.toLong() }
+        call.argument<Number>("pongTimeout")?.let { options.pongTimeout = it.toLong() }
+        call.argument<Int>("maxReconnectionAttempts")?.let { options.maxReconnectionAttempts = it }
+        call.argument<Int>("maxReconnectGapInSeconds")?.let { options.maxReconnectGapInSeconds = it }
+        call.argument<String>("authEndpoint")?.let { endpoint ->
+            val authorizer = HttpChannelAuthorizer(endpoint)
+            val headers = call.argument<Map<String, Map<String, String>>>("authParams")?.get("headers")
+            if (!headers.isNullOrEmpty()) authorizer.setHeaders(headers)
+            options.channelAuthorizer = authorizer
+        }
+        if (call.argument<Boolean>("authorizer") == true) options.channelAuthorizer = this
+        call.argument<String>("proxy")?.let {
+            val port = it.substringAfterLast(':', "").toIntOrNull()
+            requireNotNull(port) { "proxy has to be in the form host:port" }
+            options.proxy =
+                Proxy(Proxy.Type.HTTP, InetSocketAddress(it.substringBeforeLast(':'), port))
+        }
+        pusher = Pusher(call.required("apiKey"), options)
+        result.success(null)
+    }
+
     private fun connect(result: Result) {
-        pusher!!.connect(this, ConnectionState.ALL)
+        requirePusher().connect(this, ConnectionState.ALL)
         result.success(null)
     }
 
     private fun disconnect(result: Result) {
-        pusher!!.disconnect()
+        requirePusher().disconnect()
         result.success(null)
     }
 
     private fun subscribe(channelName: String, result: Result) {
         val channel = when {
-            channelName.startsWith("private-encrypted-") -> pusher!!.subscribePrivateEncrypted(
+            channelName.startsWith("private-encrypted-") -> requirePusher().subscribePrivateEncrypted(
                 channelName, this
             )
 
-            channelName.startsWith("private-") -> pusher!!.subscribePrivate(channelName, this)
-            channelName.startsWith("presence-") -> pusher!!.subscribePresence(
+            channelName.startsWith("private-") -> requirePusher().subscribePrivate(channelName, this)
+            channelName.startsWith("presence-") -> requirePusher().subscribePresence(
                 channelName, this
             )
 
-            else -> pusher!!.subscribe(channelName, this)
+            else -> requirePusher().subscribe(channelName, this)
         }
         channel.bindGlobal(this)
         result.success(null)
     }
 
     private fun unsubscribe(channelName: String, result: Result) {
-        pusher!!.unsubscribe(channelName)
+        requirePusher().unsubscribe(channelName)
         result.success(null)
     }
 
     private fun trigger(channelName: String, eventName: String, data: String, result: Result) {
         when {
-            channelName.startsWith("private-encrypted-") -> throw Exception("It's not currently possible to send a message using private encrypted channels.")
-            channelName.startsWith("private-") -> pusher!!.getPrivateChannel(channelName)
+            channelName.startsWith("private-encrypted-") -> throw IllegalArgumentException("It's not currently possible to send a message using private encrypted channels.")
+            channelName.startsWith("private-") -> requireNotNull(requirePusher().getPrivateChannel(channelName)) { "Not subscribed to $channelName" }
                 .trigger(eventName, data)
 
-            channelName.startsWith("presence-") -> pusher!!.getPresenceChannel(channelName)
+            channelName.startsWith("presence-") -> requireNotNull(requirePusher().getPresenceChannel(channelName)) { "Not subscribed to $channelName" }
                 .trigger(eventName, data)
 
-            else -> throw Exception("Messages can only be sent to private and presence channels.")
+            else -> throw IllegalArgumentException("Messages can only be sent to private and presence channels.")
         }
         result.success(null)
     }
 
     private fun getSocketId(result: Result) {
-        val socketId = pusher!!.connection.socketId
+        val socketId = requirePusher().connection.socketId
         result.success(socketId)
     }
 
-    override fun authorize(channelName: String?, socketId: String?): String? {
-        var result: String? = null
-        val mutex = Semaphore(0)
-        try {
-            activity!!.runOnUiThread {
-                methodChannel.invokeMethod("onAuthorizer", mapOf(
-                    "channelName" to channelName, "socketId" to socketId
-                ), object : Result {
-                    override fun success(o: Any?) {
-                        if (o != null) {
-                            val gson = Gson()
-                            result = gson.toJson(o)
-                        } else {
-                            result = "{ }"
-                        }
-                        mutex.release()
-                    }
+    // Called on a background thread of the Pusher client, which waits for Dart.
+    override fun authorize(channelName: String?, socketId: String?): String {
+        val response = CompletableFuture<Any?>()
+        mainHandler.post {
+            methodChannel.invokeMethod("onAuthorizer", mapOf(
+                "channelName" to channelName, "socketId" to socketId
+            ), object : Result {
+                override fun success(o: Any?) {
+                    response.complete(o)
+                }
 
-                    override fun error(s: String, s1: String?, o: Any?) {
-                        Log.i(TAG, "Pusher authorize error: " + s)
-                        result = "{ }"
-                        mutex.release()
-                    }
+                override fun error(code: String, message: String?, details: Any?) {
+                    response.completeExceptionally(IllegalStateException(message ?: code))
+                }
 
-                    override fun notImplemented() {
-                        result = "{ }"
-                        mutex.release()
-                    }
-                })
-            }
-        } catch (exception: Exception) {
-            Log.i(TAG, "Pusher authorize error: " + exception.toString())
-            result = "{ }"
-            mutex.release()
+                override fun notImplemented() {
+                    response.completeExceptionally(IllegalStateException("No onAuthorizer"))
+                }
+            })
         }
-        mutex.acquire()
-        return result
+        val auth = try {
+            response.get(AUTHORIZER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        } catch (e: Exception) {
+            throw AuthorizationFailureException(e)
+        } ?: throw AuthorizationFailureException("onAuthorizer returned null")
+        return Gson().toJson(auth)
     }
 
     // Event handlers
@@ -273,7 +238,8 @@ class PusherChannelsFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAw
     // Other ChannelEventListener methods
     override fun onUsersInformationReceived(channelName: String?, users: MutableSet<User>?) {
         val gson = Gson()
-        val channel = pusher!!.getPresenceChannel(channelName)
+        // The channel is gone if it was unsubscribed in the meantime.
+        val channel = pusher?.getPresenceChannel(channelName) ?: return
         val hash = mutableMapOf<String, Any?>()
         // convert users back to original structure.
         for (user in users!!) {
@@ -320,18 +286,17 @@ class PusherChannelsFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAw
                 )
             )
         )
-    } // Other ChannelEventListener methods
+    }
 
     override fun onError(message: String, code: String?, e: Exception?) {
         callback(
             "onError", mapOf(
-                "message" to message, "code" to code, "error" to e.toString()
+                "message" to message, "code" to code?.toIntOrNull(), "error" to e.toString()
             )
         )
     }
 
     override fun onError(message: String, e: Exception) {
-        onError(message, "", e)
+        onError(message, null, e)
     }
 }
-

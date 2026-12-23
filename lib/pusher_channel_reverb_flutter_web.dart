@@ -1,274 +1,276 @@
-@JS()
-library pusher_channel_reverb_flutter;
-
 import 'dart:async';
-import 'package:js/js.dart';
-import 'package:js/js_util.dart' as js_util;
-// In order to *not* need this ignore, consider extracting the 'web' version
-// of your plugin as a separate package, instead of inlining it in the same
-// package as the core of your plugin.
-// ignore: avoid_web_libraries_in_flutter
+import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_web_plugins/flutter_web_plugins.dart';
-import 'package:pusher_channel_reverb/pusher-js/core/auth/options.dart';
-import 'package:pusher_channel_reverb/pusher-js/core/channels/channel.dart';
-import 'package:pusher_channel_reverb/pusher-js/core/channels/presence_channel.dart';
-import 'package:pusher_channel_reverb/pusher-js/core/options.dart';
-import 'package:pusher_channel_reverb/pusher-js/core/pusher.dart';
 
-class PusherError extends Error {
-  String message;
-  int code;
-  PusherError(this.message, this.code);
+@JS('Error')
+extension type _JSError._(JSObject _) implements JSObject {
+  external _JSError(String message);
 }
 
-@JS('JSON.stringify')
-external String stringify(Object obj);
-
-@JS('Object.keys')
-external List<String> objectKeys(object);
-
-bool _isBasicType(value) {
-  if (value == null || value is num || value is bool || value is String) {
-    return true;
-  }
-  return false;
+/// The parts of pusher-js used by this plugin.
+@JS('Pusher')
+extension type _Pusher._(JSObject _) implements JSObject {
+  external _Pusher(String key, JSObject options);
+  external static set logToConsole(bool value);
+  external _Connection get connection;
+  external _Channel? channel(String name);
+  external _Channel subscribe(String name);
+  external void unsubscribe(String name);
+  external void connect();
+  external void disconnect();
+  @JS('unbind_all')
+  external void unbindAll();
 }
 
-T dartify<T>(dynamic jsObject) {
-  if (_isBasicType(jsObject)) {
-    return jsObject as T;
-  }
-  if (jsObject is List) {
-    return jsObject.map(dartify).toList() as T;
-  }
-  var keys = objectKeys(jsObject);
-  var result = <String, dynamic>{};
-  for (var key in keys) {
-    result[key] = dartify(js_util.getProperty(jsObject, key));
-  }
-  return result as T;
+extension type _Connection._(JSObject _) implements JSObject {
+  @JS('socket_id')
+  external String? get socketId;
+  external void bind(String event, JSFunction callback);
+  @JS('unbind_all')
+  external void unbindAll();
 }
 
-/// A web implementation of the PusherChannelsFlutter plugin.
+extension type _Channel._(JSObject _) implements JSObject {
+  external String get name;
+  external _Members? get members;
+  external void bind(String event, JSFunction callback);
+  external bool trigger(String event, JSAny? data);
+  @JS('unbind_all')
+  external void unbindAll();
+}
+
+extension type _Members._(JSObject _) implements JSObject {
+  @JS('myID')
+  external JSAny? get myId;
+}
+
+/// A web implementation of the PusherChannelsFlutter plugin, using pusher-js.
 class PusherChannelsFlutterWeb {
-  Pusher? pusher;
-  MethodChannel? methodChannel;
+  PusherChannelsFlutterWeb._(this._methodChannel);
+
+  final MethodChannel _methodChannel;
+  _Pusher? _pusher;
 
   static void registerWith(Registrar registrar) {
-    final pluginInstance = PusherChannelsFlutterWeb();
-    pluginInstance.methodChannel = MethodChannel(
-      'pusher_channels_flutter',
+    final channel = MethodChannel(
+      'pusher_reverb',
       const StandardMethodCodec(),
       registrar,
     );
-    pluginInstance.methodChannel!
-        .setMethodCallHandler(pluginInstance.handleMethodCall);
+    channel.setMethodCallHandler(
+        PusherChannelsFlutterWeb._(channel)._handleMethodCall);
   }
 
-  Future<dynamic> handleMethodCall(MethodCall call) async {
-    switch (call.method) {
-      case 'init':
-        init(call);
-        break;
-      case 'connect':
-        assertPusher();
-        pusher!.connect();
-        break;
-      case 'disconnect':
-        assertPusher();
-        pusher!.disconnect();
-        break;
-      case 'subscribe':
-        subscribe(call);
-        break;
-      case 'unsubscribe':
-        unsubscribe(call);
-        break;
-      case 'trigger':
-        trigger(call);
-        break;
-      case 'getSocketId':
-        return pusher!.connection.socket_id;
-      default:
-        throw PlatformException(
-          code: 'Unimplemented',
-          details:
-              'pusher_channels for web doesn\'t implement \'${call.method}\'',
-        );
-    }
-  }
+  Future<dynamic> _handleMethodCall(MethodCall call) async {
+    if (call.method == 'init') return _init(call.arguments as Map);
 
-  void assertPusher() {
+    final pusher = _pusher;
     if (pusher == null) {
-      throw ArgumentError.notNull('Pusher not initialized');
+      throw PlatformException(
+          code: 'NOT_INITIALIZED', message: 'Call init() first');
     }
-  }
-
-  void assertChannel(String channelName) {
-    if (pusher!.channel(channelName) == null) {
-      throw ArgumentError.notNull('Not subscribed to channel: $channelName');
-    }
-  }
-
-  void onError(dynamic jsError) {
-    final Map<String, dynamic> error = dartify<Map<String, dynamic>>(jsError);
-
-    if (error['type'] == 'PusherError') {
-      methodChannel!.invokeMethod('onError', {
-        'message': error['data']?['message'],
-        'code': error['data']?['code'],
-        'error': error,
-      });
-    }
-  }
-
-  void onMessage(dynamic jsMessage) {
-    final Map<String, dynamic> msg = dartify<Map<String, dynamic>>(jsMessage);
-    final String event = msg['event'] ?? '';
-    final String channel = msg['channel'] ?? '';
-    final Map<String, dynamic> data = msg['data'] ?? {};
-    String? userId = data['user_id'];
-    final Map<String, dynamic>? userInfo = data['user_info'];
-
-    if (event == 'pusher_internal:subscription_error') {
-      methodChannel!.invokeMethod(
-          'onSubscriptionError', {'message': msg['error'], 'error': data});
-    } else if (event == 'pusher_internal:member_added') {
-      methodChannel!.invokeMethod('onMemberAdded', {
-        'channelName': channel,
-        'user': {
-          'userId': userId,
-          'userInfo': userInfo,
+    switch (call.method) {
+      case 'connect':
+        pusher.connect();
+      case 'disconnect':
+        pusher.disconnect();
+      case 'subscribe':
+        _subscribe(pusher, call.arguments['channelName'] as String);
+      case 'unsubscribe':
+        final name = call.arguments['channelName'] as String;
+        final channel = pusher.channel(name);
+        pusher.unsubscribe(name);
+        channel?.unbindAll();
+      case 'trigger':
+        final name = call.arguments['channelName'] as String;
+        final channel = pusher.channel(name);
+        if (channel == null) {
+          throw PlatformException(
+              code: 'NOT_SUBSCRIBED', message: 'Not subscribed to $name');
         }
-      });
-    } else if (event == 'pusher_internal:member_removed') {
-      methodChannel!.invokeMethod('onMemberRemoved', {
-        'channelName': channel,
-        'user': {
-          'userId': userId,
-          'userInfo': userInfo,
-        }
-      });
-    } else {
-      if (event == 'pusher_internal:subscription_succeeded') {
-        if (channel.startsWith('presence-')) {
-          final presenceChannel = pusher!.channel(channel) as PresenceChannel;
-          userId = presenceChannel.members.myID;
-        }
-      }
-      methodChannel!.invokeMethod('onEvent', {
-        'channelName': channel,
-        'eventName': event,
-        'data': data,
-        'userId': userId,
-      });
+        channel.trigger(call.arguments['eventName'] as String,
+            (call.arguments['data'] as Object?).jsify());
+      case 'getSocketId':
+        return pusher.connection.socketId;
+      default:
+        throw MissingPluginException('Unknown method ${call.method}');
     }
   }
 
-  void onStateChange(dynamic jsState) {
-    final Map<String, dynamic> state =
-        dartify<Map<String, dynamic>>(jsState ?? {});
-    final String current = state['current'] ?? '';
-    final String previous = state['previous'] ?? '';
-    methodChannel!.invokeMethod('onConnectionStateChange', {
-      'currentState': current,
-      'previousState': previous,
+  void _init(Map args) {
+    if (!globalContext.has('Pusher')) {
+      throw PlatformException(
+        code: 'PUSHER_JS_MISSING',
+        message: 'pusher-js is not loaded. Add its script tag to '
+            'web/index.html, see the pusher_channel_reverb README.',
+      );
+    }
+    _pusher
+      ?..connection.unbindAll()
+      ..unbindAll()
+      ..disconnect();
+
+    final options = JSObject();
+    void set(String name, Object? value) {
+      if (value != null) options[name] = value.jsify();
+    }
+
+    final host = args['host'];
+    // pusher-js insists on a cluster, even when it is unused.
+    set('cluster', args['cluster'] ?? (host != null ? '' : 'mt1'));
+    if (host != null) {
+      // The http options keep the fallback transports from contacting Pusher's
+      // servers instead of the configured host.
+      set('wsHost', host);
+      set('httpHost', host);
+      set('httpPort', args['wsPort']);
+      set('httpsPort', args['wssPort']);
+    }
+    set('wsPort', args['wsPort']);
+    set('wssPort', args['wssPort']);
+    set('forceTLS', args['useTLS']);
+    set('activityTimeout', args['activityTimeout']);
+    set('pongTimeout', args['pongTimeout']);
+    set('enableStats', args['enableStats']);
+    set('disabledTransports', args['disabledTransports']);
+    // Self-hosted servers only speak websocket.
+    set('enabledTransports',
+        args['enabledTransports'] ?? (host != null ? ['ws', 'wss'] : null));
+    set('ignoreNullOrigin', args['ignoreNullOrigin']);
+    set('authTransport', args['authTransport']);
+    set('authEndpoint', args['authEndpoint']);
+    set('auth', args['authParams']);
+    if (args['authorizer'] == true) {
+      options['authorizer'] = _createAuthorizer.toJS;
+    }
+    if (args['logToConsole'] != null) {
+      _Pusher.logToConsole = args['logToConsole'] as bool;
+    }
+
+    // pusher-js connects as soon as it is constructed.
+    final pusher = _Pusher(args['apiKey'] as String, options);
+    _pusher = pusher;
+    pusher.connection
+      ..bind('error', _onError.toJS)
+      ..bind('message', _onMessage.toJS)
+      ..bind('state_change', _onStateChange.toJS);
+  }
+
+  void _subscribe(_Pusher pusher, String name) {
+    final isNew = pusher.channel(name) == null;
+    final channel = pusher.subscribe(name);
+    if (isNew) {
+      // A failed auth request is only reported on the channel itself.
+      channel.bind(
+          'pusher:subscription_error',
+          ((JSAny? error) {
+            final details = _toMap(error);
+            _methodChannel.invokeMethod('onSubscriptionError', {
+              'message': details['error']?.toString() ?? 'Subscription failed',
+              'error': details.toString(),
+            });
+          }).toJS);
+    }
+  }
+
+  JSObject _createAuthorizer(JSObject channel, JSObject options) {
+    final channelName = (channel as _Channel).name;
+    void authorize(String socketId, JSFunction callback) {
+      _authorize(channelName, socketId, options).then(
+        (auth) => callback.callAsFunction(null, null, auth),
+        onError: (Object e) =>
+            callback.callAsFunction(null, _JSError(e.toString()), null),
+      );
+    }
+
+    return JSObject()..['authorize'] = authorize.toJS;
+  }
+
+  Future<JSAny?> _authorize(
+      String channelName, String socketId, JSObject options) async {
+    final data = await _methodChannel.invokeMethod<Map>('onAuthorizer', {
+      'channelName': channelName,
+      'socketId': socketId,
+      'options': {
+        for (final key in ['authTransport', 'authEndpoint', 'auth'])
+          key: options[key].dartify(),
+      },
+    });
+    if (data?['auth'] is! String) {
+      throw StateError('onAuthorizer returned no auth for $channelName');
+    }
+    return {
+      for (final key in ['auth', 'channel_data', 'shared_secret'])
+        if (data![key] != null) key: data[key],
+    }.jsify();
+  }
+
+  void _onError(JSAny? jsError) {
+    final error = _toMap(jsError);
+    // Protocol errors carry {code, message}, the others only have a type.
+    final data = error['data'];
+    final details = data is Map ? data : const {};
+    _methodChannel.invokeMethod('onError', {
+      'message': (details['message'] ?? error['type'] ?? 'Connection error')
+          .toString(),
+      'code': details['code'],
+      'error': error.toString(),
     });
   }
 
-  void onConnected(dynamic jsMessage) {}
+  void _onMessage(JSAny? jsMessage) {
+    final message = _toMap(jsMessage);
+    final event = message['event']?.toString() ?? '';
+    final channel = message['channel']?.toString() ?? '';
+    final data = message['data'];
 
-  void onDisconnected() {}
-
-  Authorizer onAuthorizer(Channel channel, AuthorizerOptions options) {
-    return Authorizer(
-      authorize: allowInterop((socketId, callback) async {
-        try {
-          var authData = await methodChannel!.invokeMethod('onAuthorizer', {
-            'socketId': socketId,
-            'channelName': channel.name,
-            'options': options.toMap(),
-          });
-          callback(
-              null,
-              AuthData(
-                  auth: authData['auth'],
-                  channel_data: authData['channel_data'],
-                  shared_secret: authData['shared_secret']));
-        } catch (e) {
-          callback(PusherError(e.toString(), -1), AuthData(auth: ''));
+    switch (event) {
+      case 'pusher_internal:subscription_error':
+        _methodChannel.invokeMethod('onSubscriptionError', {
+          'message': 'Subscription to $channel failed',
+          'error': data?.toString(),
+        });
+      case 'pusher_internal:member_added':
+      case 'pusher_internal:member_removed':
+        if (data is! Map) return;
+        _methodChannel.invokeMethod(
+            event.endsWith('added') ? 'onMemberAdded' : 'onMemberRemoved', {
+          'channelName': channel,
+          'user': {
+            'userId': data['user_id']?.toString(),
+            'userInfo': data['user_info'],
+          },
+        });
+      default:
+        // Only the top level user_id is set by the server. One inside of data
+        // is chosen by the sender and must not be used to identify them.
+        Object? userId = message['user_id'];
+        if (event == 'pusher_internal:subscription_succeeded' &&
+            channel.startsWith('presence-')) {
+          userId = _pusher?.channel(channel)?.members?.myId.dartify();
         }
-      }),
-    );
+        _methodChannel.invokeMethod('onEvent', {
+          'channelName': channel,
+          'eventName': event,
+          'data': data,
+          'userId': userId?.toString(),
+        });
+    }
   }
 
-  void subscribe(MethodCall call) {
-    assertPusher();
-    var channelName = call.arguments['channelName'];
-    pusher!.subscribe(channelName);
+  void _onStateChange(JSAny? jsState) {
+    final state = _toMap(jsState);
+    _methodChannel.invokeMethod('onConnectionStateChange', {
+      'currentState': state['current']?.toString() ?? '',
+      'previousState': state['previous']?.toString() ?? '',
+    });
   }
 
-  void unsubscribe(MethodCall call) {
-    var channelName = call.arguments['channelName'];
-    var channel = pusher!.channel(channelName);
-    pusher!.unsubscribe(channelName);
-    channel?.unbind_all();
-  }
-
-  void trigger(MethodCall call) {
-    var channelName = call.arguments['channelName'];
-    var channel = pusher!.channel(channelName);
-    channel?.trigger(call.arguments['eventName'], call.arguments['data']);
-  }
-
-  void init(MethodCall call) {
-    if (pusher != null) {
-      pusher!.unbind_all();
-      pusher!.disconnect();
-    }
-    var options = Options();
-    if (call.arguments['cluster'] != null) {
-      options.cluster = call.arguments['cluster'];
-    }
-    if (call.arguments['forceTLS'] != null) {
-      options.forceTLS = call.arguments['forceTLS'];
-    }
-    if (call.arguments['pongTimeout'] != null) {
-      options.pongTimeout = call.arguments['pongTimeout'];
-    }
-    if (call.arguments['enableStats'] != null) {
-      options.enableStats = call.arguments['enableStats'];
-    }
-    if (call.arguments['disabledTransports'] != null) {
-      options.disabledTransports = call.arguments['disabledTransports'];
-    }
-    if (call.arguments['enabledTransports'] != null) {
-      options.enabledTransports = call.arguments['enabledTransports'];
-    }
-    if (call.arguments['ignoreNullOrigin'] != null) {
-      options.ignoreNullOrigin = call.arguments['ignoreNullOrigin'];
-    }
-    if (call.arguments['authTransport'] != null) {
-      options.authTransport = call.arguments['authTransport'];
-    }
-    if (call.arguments['authEndpoint'] != null) {
-      options.authEndpoint = call.arguments['authEndpoint'];
-    }
-    if (call.arguments['authParams'] != null) {
-      options.auth = call.arguments['authParams'];
-    }
-    if (call.arguments['logToConsole'] != null) {
-      Pusher.logToConsole = call.arguments['logToConsole'];
-    }
-    if (call.arguments['authorizer'] != null) {
-      options.authorizer = allowInterop(onAuthorizer);
-    }
-    pusher = Pusher(call.arguments['apiKey'], options);
-    pusher!.connection.bind('error', allowInterop(onError));
-    pusher!.connection.bind('message', allowInterop(onMessage));
-    pusher!.connection.bind('state_change', allowInterop(onStateChange));
-    pusher!.connection.bind('connected', allowInterop(onConnected));
-    pusher!.connection.bind('disconnected', allowInterop(onDisconnected));
+  static Map _toMap(JSAny? value) {
+    final converted = value.dartify();
+    return converted is Map ? converted : const {};
   }
 }

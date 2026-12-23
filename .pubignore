@@ -1,0 +1,13 @@
+.DS_Store
+.dart_tool/
+.flutter-plugins-dependencies
+.idea/
+.vscode/
+.fvm/
+.qodo/
+*.iml
+build/
+pubspec.lock
+local.properties
+# Bindings of the discontinued js package, no longer used.
+/lib/pusher-js/
