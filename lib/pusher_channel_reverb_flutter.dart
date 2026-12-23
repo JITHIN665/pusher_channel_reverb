@@ -1,15 +1,17 @@
 import 'dart:async';
 import 'dart:convert';
 
-// import 'dart:html';
-import 'dart:io';
-
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+/// An event received from, or sent to, a channel.
 class PusherEvent {
   String channelName;
   String eventName;
   dynamic data;
+
+  /// The server-verified id of the member that sent a client event on a
+  /// presence channel, or null for every other event.
   String? userId;
 
   PusherEvent({
@@ -24,6 +26,7 @@ class PusherEvent {
       '{ channelName: $channelName, eventName: $eventName, data: $data, userId: $userId }';
 }
 
+/// A member of a presence channel.
 class PusherMember {
   String userId;
   dynamic userInfo;
@@ -34,6 +37,7 @@ class PusherMember {
   String toString() => '{ userId: $userId, userInfo: $userInfo }';
 }
 
+/// A channel subscription created by [PusherChannelsFlutter.subscribe].
 class PusherChannel {
   String channelName;
   Map<String, PusherMember> members = {};
@@ -63,12 +67,13 @@ class PusherChannel {
 
   Future<void> trigger(PusherEvent event) async {
     if (event.channelName != channelName) {
-      throw ('Event is not for this channel');
+      throw ArgumentError('Event is not for this channel');
     }
     return PusherChannelsFlutter.getInstance().trigger(event);
   }
 }
 
+/// Client for Laravel Reverb, Pusher Channels and compatible servers.
 class PusherChannelsFlutter {
   static PusherChannelsFlutter? _instance;
 
@@ -86,18 +91,26 @@ class PusherChannelsFlutter {
   Function(String channelName, String socketId, dynamic options)? onAuthorizer;
   Function(String channelName, int subscriptionCount)? onSubscriptionCount;
 
+  /// The shared client instance.
   static PusherChannelsFlutter getInstance() {
     _instance ??= PusherChannelsFlutter();
     return _instance!;
   }
 
+  /// Configures the client. Call this before any other method.
+  ///
+  /// For Laravel Reverb or another self-hosted server pass [host] and, when it
+  /// isn't on the default port, [wssPort] (or [wsPort] with [useTLS] false).
+  /// For Pusher Channels pass [cluster].
+  ///
+  /// [activityTimeout] and [pongTimeout] are in milliseconds.
   Future<void> init({
     required String apiKey,
     String? cluster,
     String? host,
     int? wsPort, // The port to which non TLS connections will be made.
     int? wssPort, // The port to which encrypted connections will be made.
-    bool? useTLS,
+    bool? useTLS, // Defaults to true. Only disable for local development.
     int? activityTimeout,
     int? pongTimeout,
     int? maxReconnectionAttempts,
@@ -107,9 +120,9 @@ class PusherChannelsFlutter {
     List<String>? disabledTransports, // pusher-js only
     List<String>? enabledTransports, // pusher-js only
     bool? ignoreNullOrigin, // pusher-js only
-    String? authEndpoint, // pusher-js only
+    String? authEndpoint,
     String? authTransport, // pusher-js only
-    Map<String, Map<String, String>>? authParams, // pusher-js only
+    Map<String, Map<String, String>>? authParams, // 'params' is pusher-js only
     bool? logToConsole, // pusher-js only
     Function(String currentState, String previousState)?
         onConnectionStateChange,
@@ -135,27 +148,22 @@ class PusherChannelsFlutter {
     this.onMemberRemoved = onMemberRemoved;
     this.onAuthorizer = onAuthorizer;
     this.onSubscriptionCount = onSubscriptionCount;
-    if (Platform.isAndroid || Platform.isIOS) {
-      if (authParams != null &&
-          authParams.isNotEmpty &&
-          authParams.containsKey("headers")) {
-        Map<String, String> headers = Map.of(authParams["headers"] ?? {});
-
-        assert(
-            !(headers.containsKey("Content-Type") ||
-                headers.containsKey("content-type") ||
-                (headers.containsValue("application/json") ||
-                    headers.containsValue("Application/json"))),
-            "::: Headers should not contain Content-Type key or Value as application/json :::");
-      }
+    if (!kIsWeb) {
+      // The native clients send a form encoded body, so overriding its
+      // content type makes the server unable to read the auth request.
+      assert(
+          !(authParams?['headers'] ?? const {})
+              .keys
+              .any((name) => name.toLowerCase() == 'content-type'),
+          'authParams headers must not contain Content-Type');
     }
     await methodChannel.invokeMethod('init', {
       "apiKey": apiKey,
       "cluster": cluster,
       "useTLS": useTLS,
-      "wsPort": wsPort ?? 80,
-      "wssPort": wssPort ?? 443,
-      "host": host ?? "ws.pusherapp.com",
+      "wsPort": wsPort,
+      "wssPort": wssPort,
+      "host": host,
       "activityTimeout": activityTimeout,
       "pongTimeout": pongTimeout,
       "maxReconnectionAttempts": maxReconnectionAttempts,
@@ -169,7 +177,7 @@ class PusherChannelsFlutter {
       "authEndpoint": authEndpoint,
       "authTransport": authTransport,
       "authParams": authParams,
-      "logToConsole": logToConsole
+      "logToConsole": logToConsole,
     });
   }
 
@@ -187,16 +195,20 @@ class PusherChannelsFlutter {
             call.arguments['previousState'].toUpperCase());
         return Future.value(null);
       case 'onError':
-        onError?.call(call.arguments['message'], call.arguments['code'],
-            call.arguments['error']);
+        onError?.call(call.arguments['message']?.toString() ?? '',
+            _toInt(call.arguments['code']), call.arguments['error']);
         return Future.value(null);
       case 'onEvent':
         switch (eventName) {
           case 'pusher:subscription_succeeded':
           case 'pusher_internal:subscription_succeeded':
             // Depending on the platform implementation we get json or a Map.
-            var decodedData = data is Map ? data : jsonDecode(data);
-            decodedData?["presence"]?["hash"]?.forEach((userId_, userInfo) {
+            final decodedData = _decode(data);
+            final presence =
+                decodedData is Map ? decodedData['presence'] : null;
+            final hash = presence is Map ? presence['hash'] : null;
+            // An empty PHP array is encoded as a list instead of a map.
+            (hash is Map ? hash : const {}).forEach((userId_, userInfo) {
               var member = PusherMember(userId_, userInfo);
               channels[channelName]?.members[userId_] = member;
               if (userId_ == userId) {
@@ -209,8 +221,10 @@ class PusherChannelsFlutter {
           case 'pusher:subscription_count':
           case 'pusher_internal:subscription_count':
             // Depending on the platform implementation we get json or a Map.
-            var decodedData = data is Map ? data : jsonDecode(data);
-            var subscriptionCount = decodedData['subscription_count'];
+            final decodedData = _decode(data);
+            final subscriptionCount = _toInt(
+                decodedData is Map ? decodedData['subscription_count'] : null);
+            if (subscriptionCount == null) break;
             channels[channelName]?.subscriptionCount = subscriptionCount;
             onSubscriptionCount?.call(channelName!, subscriptionCount);
             channels[channelName]?.onSubscriptionCount?.call(subscriptionCount);
@@ -225,12 +239,12 @@ class PusherChannelsFlutter {
         channels[channelName]?.onEvent?.call(event);
         return Future.value(null);
       case 'onSubscriptionError':
-        onSubscriptionError?.call(
-            call.arguments['message'], call.arguments['error']);
+        onSubscriptionError?.call(call.arguments['message']?.toString() ?? '',
+            call.arguments['error']);
         return Future.value(null);
       case 'onDecryptionFailure':
-        onDecryptionFailure?.call(
-            call.arguments['event'], call.arguments['reason']);
+        onDecryptionFailure?.call(call.arguments['event']?.toString() ?? '',
+            call.arguments['reason']?.toString() ?? '');
         return Future.value(null);
       case 'onMemberAdded':
         var member = PusherMember(user["userId"], user["userInfo"]);
@@ -252,14 +266,33 @@ class PusherChannelsFlutter {
     }
   }
 
+  /// Decodes JSON [data], which some platforms deliver as a [Map] already.
+  static dynamic _decode(dynamic data) {
+    if (data is! String) return data;
+    try {
+      return jsonDecode(data);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static int? _toInt(dynamic value) => value is num
+      ? value.toInt()
+      : value is String
+          ? int.tryParse(value)
+          : null;
+
+  /// Opens the connection.
   Future<void> connect() async {
     await methodChannel.invokeMethod('connect');
   }
 
+  /// Closes the connection. It is not reopened until [connect] is called.
   Future<void> disconnect() async {
     await methodChannel.invokeMethod('disconnect');
   }
 
+  /// Subscribes to a channel. The callbacks only receive its own events.
   Future<PusherChannel> subscribe(
       {required String channelName,
       var onSubscriptionSucceeded,
@@ -275,34 +308,55 @@ class PusherChannelsFlutter {
         onMemberRemoved: onMemberRemoved,
         onSubscriptionCount: onSubscriptionCount,
         onEvent: onEvent);
-    await methodChannel.invokeMethod("subscribe", {"channelName": channelName});
+    // Registered first, so events that arrive before the call returns are seen.
+    final previous = channels[channelName];
     channels[channelName] = channel;
+    try {
+      await methodChannel
+          .invokeMethod("subscribe", {"channelName": channelName});
+    } catch (_) {
+      if (previous != null) {
+        channels[channelName] = previous;
+      } else {
+        channels.remove(channelName);
+      }
+      rethrow;
+    }
     return channel;
   }
 
+  /// Unsubscribes from a channel.
   Future<void> unsubscribe({required String channelName}) async {
     channels.remove(channelName);
     await methodChannel
         .invokeMethod("unsubscribe", {"channelName": channelName});
   }
 
+  /// Sends a client event. The event name has to start with `client-`.
+  ///
+  /// Only private and presence channels support this, encrypted ones do not.
   Future<void> trigger(PusherEvent event) async {
-    if (event.channelName.startsWith("private-") ||
-        event.channelName.startsWith("presence-")) {
-      await methodChannel.invokeMethod('trigger', {
-        "channelName": event.channelName,
-        "eventName": event.eventName,
-        "data": event.data
-      });
-    } else {
-      throw ('Trigger event is only for private/presence channels');
+    final name = event.channelName;
+    if (name.startsWith('private-encrypted-') ||
+        !(name.startsWith('private-') || name.startsWith('presence-'))) {
+      throw ArgumentError(
+          'Trigger event is only for private/presence channels');
     }
+    final data = event.data;
+    await methodChannel.invokeMethod('trigger', {
+      "channelName": name,
+      "eventName": event.eventName,
+      // The native clients take a JSON string, pusher-js encodes by itself.
+      "data": kIsWeb || data is String ? data : jsonEncode(data ?? const {}),
+    });
   }
 
+  /// The id of the current connection, or an empty string without one.
   Future<String> getSocketId() async {
-    return (await methodChannel.invokeMethod('getSocketId')).toString();
+    return (await methodChannel.invokeMethod('getSocketId'))?.toString() ?? '';
   }
 
+  /// The subscribed channel with this name, if any.
   PusherChannel? getChannel(String channelName) {
     return channels[channelName];
   }

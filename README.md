@@ -1,23 +1,81 @@
 # pusher_channel_reverb
 
+Flutter client for [Laravel Reverb](https://reverb.laravel.com),
+[Pusher Channels](https://pusher.com/channels/) and other servers that speak
+the Pusher protocol. Based on
+[pusher_channels_flutter](https://github.com/pusher/pusher-channels-flutter).
+
 ### Deployment targets
 
-- iOS 13.0 and above
-- Android 6.0 and above
-- Web Chrome/Edge/Firefox/Safari.
-
-
+- iOS 13.0 and above (CocoaPods and Swift Package Manager)
+- Android 5.0 (API 21) and above, or the minimum of your Flutter version
+- Web: Chrome, Edge, Firefox and Safari
 
 ## Installation
 
-To integrate the plugin in your Flutter App, you need
-to add the plugin to your `pubspec.yaml`:
-
 ```yaml
 dependencies:
-  pusher_channel_reverb_flutter: '^1.0.1'
+  pusher_channel_reverb: ^1.1.0
 ```
 
+```dart
+import 'package:pusher_channel_reverb/pusher_channel_reverb_flutter.dart';
+```
+
+### iOS
+
+Xcode 27 can't build for versions older than iOS 15. With it, set the deployment
+target of your app and pods to 15.0, as in the `Podfile` of the example.
+
+### Web
+
+Add pusher-js to `web/index.html`, before `flutter_bootstrap.js`. The
+`integrity` attribute makes the browser refuse a file that was tampered with,
+so keep it, and pin an exact version:
+
+```html
+<script
+  src="https://js.pusher.com/8.6.0/pusher.min.js"
+  integrity="sha384-yz6oLe92Sren05O3WPhu8DK05E9PEkh7kTQJ819acmwKwcCMwJXGu9Kta5wYhfaJ"
+  crossorigin="anonymous"></script>
+```
+
+## Laravel Reverb
+
+```dart
+final pusher = PusherChannelsFlutter.getInstance();
+await pusher.init(
+  apiKey: 'your-reverb-app-key', // REVERB_APP_KEY, never REVERB_APP_SECRET
+  host: 'ws.example.com',        // REVERB_HOST
+  wssPort: 443,                  // REVERB_PORT
+  authEndpoint: 'https://example.com/broadcasting/auth',
+  authParams: {
+    'headers': {
+      'Authorization': 'Bearer $token',
+      'Accept': 'application/json',
+    },
+  },
+  onEvent: (event) => print(event),
+);
+await pusher.subscribe(channelName: 'private-orders.1');
+await pusher.connect();
+```
+
+For a local server without TLS pass `useTLS: false` and `wsPort: 8080`.
+
+## Security
+
+- **Never ship your app secret.** An app can be unpacked, and whoever has the
+  secret can sign in to every channel and publish events. Only the app key
+  belongs in the app; sign private and presence channels on your server with
+  `authEndpoint` or `onAuthorizer`.
+- **Keep TLS on.** It is the default. With `useTLS: false` or an `http://`
+  auth endpoint, events and access tokens can be read by others on the network.
+- **Treat client events as untrusted.** Any member of a channel can send them.
+  To identify the sender use `event.userId`, which the server sets, and never
+  a value inside of `event.data`.
+- **Turn off `logToConsole` in production**, as pusher-js logs events and auth
+  data.
 
 ## Initialization
 
@@ -58,37 +116,41 @@ describes for which platform the parameter is available:
 
 | parameter                | Android | iOS | Web |
 | ------------------------ | ------- | --- | --- |
-| activityTimeout          | ✅      | ✅  | ✅  |
-| apiKey                   | ✅      | ✅  | ✅  |
-| authParam                | ⬜️      | ⬜️ | ✅  |
-| authEndpoint             | ✅      | ✅  | ✅  |
-| authTransport            | ⬜️      | ⬜️ | ✅  |
-| cluster                  | ✅      | ✅  | ✅  |
-| disabledTransports       | ⬜️     | ⬜️ | ✅  |
-| enabledTransports        | ⬜️     | ⬜️ | ✅  |
-| enableStats              | ⬜️     | ⬜️ | ✅  |
-| ignoreNullOrigin         | ⬜️     | ⬜️ | ✅  |
-| logToConsole             | ⬜️     | ⬜️ | ✅  |
-| maxReconnectGapInSeconds | ✅      | ✅  | ⬜️ |
-| maxReconnectionAttempts  | ✅      | ✅  | ⬜️ |
-| pongTimeout              | ✅      | ✅  | ✅  |
-| proxy                    | ✅      | ⬜️ | ⬜️ |
-| useTLS                   | ✅      | ✅  | ⬜️ |
+| activityTimeout          | ✅ | ✅ | ✅ |
+| apiKey                   | ✅ | ✅ | ✅ |
+| authEndpoint             | ✅ | ✅ | ✅ |
+| authParams: headers      | ✅ | ✅ | ✅ |
+| authParams: params       | ⬜️ | ⬜️ | ✅ |
+| authTransport            | ⬜️ | ⬜️ | ✅ |
+| cluster                  | ✅ | ✅ | ✅ |
+| disabledTransports       | ⬜️ | ⬜️ | ✅ |
+| enabledTransports        | ⬜️ | ⬜️ | ✅ |
+| enableStats              | ⬜️ | ⬜️ | ✅ |
+| host                     | ✅ | ✅ | ✅ |
+| ignoreNullOrigin         | ⬜️ | ⬜️ | ✅ |
+| logToConsole             | ⬜️ | ⬜️ | ✅ |
+| maxReconnectGapInSeconds | ✅ | ✅ | ⬜️ |
+| maxReconnectionAttempts  | ✅ | ✅ | ⬜️ |
+| onAuthorizer             | ✅ | ✅ | ✅ |
+| pongTimeout              | ✅ | ✅ | ✅ |
+| proxy                    | ✅ | ⬜️ | ⬜️ |
+| useTLS                   | ✅ | ✅ | ✅ |
+| wsPort, wssPort          | ✅ | ✅ | ✅ |
 
-#### `activityTimeout (double)`
+#### `activityTimeout (int)`
 
-After this time (in seconds) without any messages received from the server, a ping message will be sent to check if the connection is still working; the default value is supplied by the server, low values will result in unnecessary traffic.
+After this time (in milliseconds) without any messages received from the server, a ping message will be sent to check if the connection is still working; the default value is supplied by the server, low values will result in unnecessary traffic.
 
 #### `apiKey (String)`
 
-You can get your `API_KEY` and `API_CLUSTER` from the [Pusher Channels dashboard](https://dashboard.pusher.com/).
+For Reverb this is your `REVERB_APP_KEY`. For Pusher Channels you can get your `API_KEY` and `API_CLUSTER` from the [Pusher Channels dashboard](https://dashboard.pusher.com/).
 
 #### `authParams (Map)`
 
-Allows passing additional data to authorizers. Supports query string params and headers (AJAX only). For example, following will pass `foo=bar` via the query string and `baz: boo` via headers:
+Allows passing additional data to authorizers. Supports headers, and on web also params. On Android and iOS the headers must not contain `Content-Type`. For example, following will pass `foo=bar` via the query string and `baz: boo` via headers:
 
 ```dart
-final pusher = PusherChannelsFlutter.getInstance()
+final pusher = PusherChannelsFlutter.getInstance();
 await pusher.init(
   apiKey: API_KEY,
   cluster: API_CLUSTER,
@@ -96,7 +158,7 @@ await pusher.init(
     'params': { 'foo': 'bar' },
     'headers': { 'baz': 'boo' }
   }
-});
+);
 ```
 
 
@@ -105,7 +167,7 @@ CSRF
 If you require a CSRF header for incoming requests to the private channel authentication endpoint on your server, you should add a CSRF token to the `auth` hash under `headers`. This is applicable to frameworks which apply CSRF protection by default.
 
 ```dart
-final pusher = await pusher.init(
+await pusher.init(
   apiKey: API_KEY,
   cluster: API_CLUSTER,
   authParams: {
@@ -117,7 +179,11 @@ final pusher = await pusher.init(
 
 #### `useTLS (bool)`
 
-Whether or not you'd like to use TLS encrypted transport or not, default is `true`
+Whether to use a TLS encrypted connection. The default is `true`; only turn it off for local development. On web a page served over https always uses TLS.
+
+#### `host (String)`, `wsPort (int)`, `wssPort (int)`
+
+The server to connect to, for Laravel Reverb and other self-hosted servers. `wssPort` is used with TLS (default `443`) and `wsPort` without (default `80`). When `host` is set, `cluster` is ignored.
 
 ## Event Callback parameters
 
@@ -186,15 +252,18 @@ Called when a member is removed to the presence channel.
 
 #### `onAuthorizer`
 
-When passing the `onAuthorizer()` callback to the `init()` method, this callback is called to request auth information.
+When passing the `onAuthorizer()` callback to the `init()` method, this callback is called to request auth information. Get it from your server, as only that may know the app secret. On Android it has to complete within 30 seconds.
 
 ```dart
 dynamic onAuthorizer(String channelName, String socketId, dynamic options) async {
-  return {
-    "auth": "foo:bar",
-    "channel_data": '{"user_id": 1}',
-    "shared_secret": "foobar"
-  };
+  final response = await http.post(
+    Uri.parse("https://example.com/broadcasting/auth"),
+    headers: {"Authorization": "Bearer $token", "Accept": "application/json"},
+    body: {"socket_id": socketId, "channel_name": channelName},
+  );
+  if (response.statusCode != 200) throw Exception("Not authorized");
+  // {"auth": "...", "channel_data": "...", "shared_secret": "..."}
+  return jsonDecode(response.body);
 }
 ```
 
@@ -276,17 +345,13 @@ Subscribing to private channels involves the client being authenticated. See the
 #### Limitations
 
 - Client events are not supported on encrypted channels
+- On web, events of encrypted channels are delivered without being decrypted
 
 ```dart
 final privateEncryptedChannel = await pusher.subscribe(channelName: "private-encrypted-my-channel")
 ```
 
-There is also an optional callback in the connection delegate when you can listen for
-any failed decryption events:
-
-```dart
-optional func void onDecryptionFailure(String event, String reason)
-```
+Pass `onDecryptionFailure` to `init()` to be notified of events that can't be decrypted.
 
 ### Presence channels
 
@@ -318,18 +383,17 @@ The easiest way to find out when a channel has been successfully subscribed to i
 
 ```dart
 final pusher = PusherChannelsFlutter.getInstance();
-final channels = {};
 await pusher.init(
   apiKey: API_KEY,
   cluster: API_CLUSTER,
-  authEndPoint: "https://your-server.com/auth"
+  authEndpoint: "https://your-server.com/auth"
 );
 final myChannel = await pusher.subscribe(
   channelName:'presence-my-channel',
-  onSubscriptionSucceeded: (channelName, data) {
-    print("Subscribed to $channelName");
-    print("I can now access me: ${myChannel.me}")
-    print("And here are the channel members: ${myChannel.members}")
+  onSubscriptionSucceeded: (data) {
+    final channel = pusher.getChannel('presence-my-channel');
+    print("I can now access me: ${channel?.me}");
+    print("And here are the channel members: ${channel?.members}");
   },
   onMemberAdded: (member) {
     print("Member added: $member");
@@ -343,16 +407,14 @@ final myChannel = await pusher.subscribe(
 );
 ```
 
-Note that both private and presence channels require the user to be authenticated in order to subscribe to the channel. This authentication can either happen inside the library, if you configured your Pusher object with your app's secret, or an authentication request is made to an authentication endpoint that you provide, again when initializing your Pusher object.
-
-We recommend that you use an authentication endpoint over including your app's secret in your app in the vast majority of use cases. If you are completely certain that there's no risk to you including your app's secret in your app, for example if your app is just for internal use at your company, then it can make things easier than setting up an authentication endpoint.
+Note that both private and presence channels require the user to be authenticated in order to subscribe to the channel. Your server does this, through the `authEndpoint` or `onAuthorizer` you pass to `init()`. Never put the app secret in your app to do it there, see [Security](#security).
 
 ### Unsubscribing
 
 To unsubscribe from a channel, call the `unsubscribe()` method:
 
 ```dart
-await pusher.unsubscribe("my-channel");
+await pusher.unsubscribe(channelName: "my-channel");
 ```
 
 ## Binding to events
@@ -404,7 +466,7 @@ The callbacks you bind receive a `PusherEvent`:
 class PusherEvent {
   String channelName; // Name of the channel.
   String eventName; // Name of the event.
-  dynamic data; // Data, usually JSON string. See [parsing event data](#parsing-event-data).
+  dynamic data; // JSON string on Android and iOS, already decoded on web. See [parsing event data](#parsing-event-data).
   String? userId; // UserId of the sending event, only for client events on presence channels.
 }
 ```
@@ -423,6 +485,19 @@ void onError(String message, int? code, dynamic e) {
 }
 ```
 
+
+## Triggering client events
+
+Client events have to be enabled on the server and are only available on
+private and presence channels. Their name has to start with `client-`:
+
+```dart
+await myPrivateChannel.trigger(PusherEvent(
+  channelName: "private-my-channel",
+  eventName: "client-typing",
+  data: {"typing": true},
+));
+```
 
 ## Get a channel by name
 
